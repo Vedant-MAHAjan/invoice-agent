@@ -79,6 +79,36 @@ Money fields are near perfect (subtotal, total, amount due 1.00; tax 0.97). The 
 - **Tax IDs (0.10–0.56):** FATURA's GSTINs are template placeholders (`O4AROPO98743125`), and
   OCR reads letter O as zero; there's no real check digit to recover them.
 
+## Held-out test results
+
+Everything above was tuned on dev. Before any test document was extracted, the dev-fitted routing
+models and thresholds were frozen read-only (`runs/frozen/`, SHA-256 recorded); the supplier master
+for test comes from dev labels only. Test was then run once.
+
+**Extraction** (qwen2.5-coder:14b, local; MIDD with repairs, FATURA with column-aware OCR text):
+
+| Test set | Header micro F1 | All fields correct (95% CI) | Dev was |
+|---|---|---|---|
+| MIDD (361) | 0.926 | 60.7% (55.5–65.6) | 0.926 / 62.2% |
+| FATURA (200) | 0.912 | 49.0% (42.2–55.9) | 0.912 / 48.0% |
+
+**Routing** (frozen model and thresholds; supplier resolved against the master):
+
+| Test set | Auto-post everything | Target ≤5%: auto-posted, error (95% CI) | Target ≤2%: auto-posted, error |
+|---|---|---|---|
+| MIDD (361) | 100%, 20.8% wrong | **60.7%**, 5.9% (3.5–9.9) | 33.8%, 7.4% (3.9–13.4) ✗ |
+| FATURA (200) | 100%, 20.5% wrong | **41.5%**, 9.6% (5.0–17.9) ✗ | 7.0%, 7.1% (1 of 14) ✗ |
+
+Routing cuts the error on what gets posted from ~21% to 6–10% while auto-posting 40–60% of
+invoices, but **the frozen thresholds missed their targets on test.** Why:
+- **Threshold selection was too optimistic.** Each threshold sat at the exact dev point where
+  observed error met the target, measured on ~100–200 docs with wide intervals, so drifting above
+  target on new data is the expected outcome. The next round picks thresholds by the *upper* 95%
+  bound on dev error instead. It is not retuned on this test set, which would make test meaningless.
+- **What slipped through:** 13 of 21 wrong auto-posts are invoice-number span conventions (MIDD's
+  `/ GST` suffix, FATURA captions like `INVOICEID6665-596`); most of the rest are wrong years with
+  the right day and month (`2000-03-05` vs `2001-03-05`), which no current signal checks.
+
 ## Confidence scoring and review routing (dev, out-of-fold)
 
 An invoice is safe to post only if its **posting-critical fields** (supplier name, invoice number,
