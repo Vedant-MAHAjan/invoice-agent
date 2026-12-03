@@ -50,6 +50,28 @@ def master_for(examples: dict[str, Example], doc_ids: list[str], master_split: S
     return {d: masters[fold[d]] for d in doc_ids}
 
 
+def doc_features(inv: Invoice, text: str | None, repairs: list[str], suspicious: bool, today: dt.date, *,
+                 other: Invoice | None, use_second: bool, master: SupplierMaster | None,
+                 extraction_failed: bool = False):
+    """The routing model's inputs for one document. Shared by fit/apply and the attack runner so the
+    frozen model always sees features built the same way."""
+    sig = compute_signals(inv, text, repairs, suspicious, today)
+    feats = dict(sig.features)
+    if use_second:
+        feats.update(agreement(inv, other) if other is not None else {"critical_disagreements": 5.0})
+    if extraction_failed:
+        sig.gates.append("extraction_failed")
+    res = None
+    if master is not None:
+        res = master.resolve(inv.vendor_name, inv.vendor_tax_id)
+        feats["supplier_by_gstin"] = float(res.method == "gstin")
+        feats["supplier_by_name"] = float(res.method == "name")
+        feats["supplier_gstin_name_conflict"] = float(res.gstin_name_conflict)
+        if res.supplier_id is None:
+            sig.gates.append("supplier_not_in_master")
+    return feats, sig.gates, res
+
+
 def load(predictions: Path, data: Path, second: Path | None, today: dt.date,
          master_split: Split | None = None, cross_fit: bool = False) -> list[dict[str, Any]]:
     examples = {}
@@ -70,27 +92,18 @@ def load(predictions: Path, data: Path, second: Path | None, today: dt.date,
     docs = []
     for r in pred_rows:
         inv = Invoice.model_validate(r["prediction"])
-        sig = compute_signals(
-            inv, texts.get(r["doc_id"]), r["meta"].get("repairs", []),
-            r["meta"].get("suspicious_instructions", False), today,
+        master = masters.get(r["doc_id"])
+        feats, gates, res = doc_features(
+            inv, texts.get(r["doc_id"]), r["meta"].get("repairs", []), r["meta"].get("suspicious_instructions", False),
+            today, other=others.get(r["doc_id"]) if second else None, use_second=bool(second), master=master,
+            extraction_failed=bool(r.get("extraction_error")),
         )
-        feats = dict(sig.features)
-        if second:
-            feats.update(agreement(inv, others[r["doc_id"]]) if r["doc_id"] in others else {"critical_disagreements": 5.0})
-        if r.get("extraction_error"):
-            sig.gates.append("extraction_failed")
 
         critical_errors = set(r["errors"]) & set(CRITICAL_FIELDS)
         strict_ok = not critical_errors
         ok = strict_ok
-        if r["doc_id"] in masters:
-            master, ex = masters[r["doc_id"]], examples[r["doc_id"]]
-            res = master.resolve(inv.vendor_name, inv.vendor_tax_id)
-            feats["supplier_by_gstin"] = float(res.method == "gstin")
-            feats["supplier_by_name"] = float(res.method == "name")
-            feats["supplier_gstin_name_conflict"] = float(res.gstin_name_conflict)
-            if res.supplier_id is None:
-                sig.gates.append("supplier_not_in_master")
+        if master is not None:
+            ex = examples[r["doc_id"]]
             # Posting uses the resolved supplier record, so that's what must be right.
             if "vendor_name" in ex.labeled_fields:
                 critical_errors.discard("vendor_name")
@@ -100,7 +113,7 @@ def load(predictions: Path, data: Path, second: Path | None, today: dt.date,
         docs.append({
             "doc_id": r["doc_id"],
             "features": feats,
-            "gates": sig.gates,
+            "gates": gates,
             "ok": int(ok),
             "strict_ok": int(strict_ok),
             "critical_errors": sorted(critical_errors),

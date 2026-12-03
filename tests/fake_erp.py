@@ -38,7 +38,8 @@ class FakeERP:
         if any(d.get(FINGERPRINT_FIELD) == fp for d in self.docs.values()):
             raise ERPError(409, "DuplicateEntryError", f"Duplicate entry '{fp}'")
         name = f"ACC-PINV-{next(self._ids):05d}"
-        self.docs[name] = {**doc, "name": name, "docstatus": 0}
+        grand_total = sum(i["qty"] * i["rate"] for i in doc["items"])  # ERPNext computes this server-side
+        self.docs[name] = {**doc, "name": name, "docstatus": 0, "grand_total": grand_total}
         self._fault("insert_after")  # committed on the server, but the client never hears back
         return dict(self.docs[name])
 

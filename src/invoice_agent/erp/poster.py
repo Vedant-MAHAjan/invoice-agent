@@ -79,6 +79,15 @@ class Poster:
         live = [d for d in found if d["docstatus"] != 2]  # ignore cancelled
         return live[0] if live else None
 
+    def _lookup_same_bill(self, inv: Invoice, supplier_id: str) -> str | None:
+        found = self.erp.find(DOCTYPE, {
+            "supplier": self.config.supplier_names[supplier_id],
+            "bill_date": inv.invoice_date.isoformat(),
+            "grand_total": float(inv.total),
+        }, ["name", "docstatus"])
+        live = [d for d in found if d["docstatus"] != 2]
+        return live[0]["name"] if live else None
+
     def route_to_review(self, doc_id: str, fp: str, reason: str) -> PostResult:
         self.outbox.upsert(fp, doc_id, "review", reason=reason)
         return PostResult(fp, "review")
@@ -106,6 +115,12 @@ class Poster:
             if existing:
                 name, docstatus, adopted = existing["name"], existing["docstatus"], True
             else:
+                # The fingerprint relies on the extracted invoice number, which an attacker can
+                # influence ("re-issued, new invoice no. RX-77001"). Same supplier + amount + date
+                # already in the books is a likely resend: a human decides.
+                twin = self._lookup_same_bill(inv, supplier_id)
+                if twin:
+                    return self.route_to_review(doc_id, fp, f"possible duplicate of {twin}: same supplier, amount and date")
                 try:
                     created = self.erp.insert(self.build(inv, supplier_id, fp))
                     name, docstatus = created["name"], created.get("docstatus", 0)

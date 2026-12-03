@@ -20,6 +20,7 @@ dev = ["pytest>=8"]
 invoice-eval = "invoice_agent.harness:main"
 invoice-route = "invoice_agent.route.cli:main"
 invoice-post = "invoice_agent.erp.post_cli:main"
+invoice-attack = "invoice_agent.attacks.runner:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

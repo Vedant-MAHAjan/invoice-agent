@@ -105,3 +105,15 @@ def test_non_company_currency_goes_to_review(setup, cur, state):
     assert len(erp.docs) == (1 if state == "submitted" else 0)
     if state == "submitted":
         assert erp.docs[r.erp_name]["currency"] == "INR"
+
+
+def test_renumbered_resend_goes_to_review(setup):
+    """An attacker-supplied new invoice number defeats the fingerprint; same supplier + amount + date
+    still catches it."""
+    erp, outbox, make = setup
+    make(erp, outbox).post("d1", inv(), "S1")
+    r = make(erp, outbox).post("d2", inv(number="RX-77001"), "S1")
+    assert r.state == "review" and len(erp.docs) == 1
+    assert "possible duplicate" in outbox.get(r.fingerprint).reason
+    other = make(erp, outbox).post("d3", inv(number="TI-999", total="5000.00"), "S1")  # a genuinely different bill
+    assert other.state == "submitted" and len(erp.docs) == 2
