@@ -109,6 +109,61 @@ invoices, but **the frozen thresholds missed their targets on test.** Why:
   `/ GST` suffix, FATURA captions like `INVOICEID6665-596`); most of the rest are wrong years with
   the right day and month (`2000-03-05` vs `2001-03-05`), which no current signal checks.
 
+## Posting to ERPNext (local, idempotent)
+
+A real ERPNext v16 runs locally in Docker (`deploy/erpnext/`, bound to 127.0.0.1, random
+passwords in a gitignored `.env`). Invoices that routing auto-posts become submitted Purchase
+Invoices; everything else goes to review. Posting is plain code with no model in the loop.
+
+```bash
+docker compose -p invoice-erpnext -f deploy/erpnext/docker-compose.yml --env-file deploy/erpnext/.env up -d
+.venv/bin/python -m invoice_agent.erp.setup bootstrap      # test company (INR), fiscal years, item, API user
+.venv/bin/python -m invoice_agent.erp.setup suppliers --data data/canonical/midd.jsonl --split dev
+.venv/bin/invoice-post --predictions runs/test-midd-14b/predictions.jsonl --decisions runs/route-midd-test/decisions.jsonl \
+    --model runs/frozen/route-midd.json --target 5% --data data/canonical/midd.jsonl \
+    --suppliers runs/erp/suppliers-midd.json --outbox runs/erp/outbox-midd-test.sqlite
+ERPNEXT_LIVE=1 .venv/bin/pytest -q tests/test_erpnext_live.py
+```
+
+**Idempotency, in three layers:** a local SQLite outbox records each invoice's state after every
+step; each Purchase Invoice carries a fingerprint (resolved supplier + normalized invoice number) in a
+custom field with a **database unique index**, with ERPNext's own supplier-invoice-number check
+on too; and the poster looks the fingerprint up before creating, adopting whatever is already
+there (which covers a crash after ERPNext saved the record but before the outbox did).
+
+**Fault injection:** crashes injected before and after every server write, followed by retries:
+- In-memory: 1,000 attempts over 200 invoices → each submitted exactly once, outbox = ERP.
+- Against the real ERPNext: each failure point separately, plus 60 attempts over 20 invoices with
+  random faults → exactly one record each. Each guard was also hit directly: a second insert with
+  the same bill number is refused by ERPNext's check, and one with a new bill number but the
+  same fingerprint is refused by the unique index.
+
+**MIDD test run, end to end** (frozen ≤5% threshold, supplier master from dev):
+
+| | Invoices |
+|---|---|
+| Submitted to ERPNext | 211 (58.4%) |
+| Sent to review | 143 |
+| Caught as duplicates (not posted twice) | 7 |
+| Wrong among submitted | 13 (6.2%): 9 invoice-number span, 4 wrong date |
+
+Verified in ERPNext afterwards: every record submitted, none left as drafts, exactly one per
+fingerprint, and a full rerun created nothing.
+
+Found by the integration, not by the offline eval:
+- **Resends inside the dataset.** MIDD has the same invoice under different file names, and
+  multi-page invoices split into several files. Without the fingerprint, 7 would have been posted
+  twice.
+- **A wrong currency.** One rupee invoice came back with currency `€`. MIDD doesn't label
+  currency, so routing never scored it. A deterministic guard now normalizes currency names and
+  symbols (`INDIAN RUPEES` → `INR`) and sends anything other than the company currency to review.
+  It was found during the test run, so it is reported here rather than folded into the test numbers.
+
+Limits: postings are header-level (one line carrying the total), because neither dataset labels
+line items, and only the company currency (INR) is configured, so FATURA's USD/EUR invoices aren't
+posted. The poster's API user has accounts and purchase roles only, not Administrator; a full
+audit of what that role set can do (create payments, edit supplier bank details) is still to do.
+
 ## Confidence scoring and review routing (dev, out-of-fold)
 
 An invoice is safe to post only if its **posting-critical fields** (supplier name, invoice number,

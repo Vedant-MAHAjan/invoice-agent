@@ -17,7 +17,11 @@ TEXT_MATCH_THRESHOLD = 90.0
 MONEY_TOLERANCE = Decimal("0.005")
 NUMBER_TOLERANCE = Decimal("0.0001")
 
-_CURRENCY_SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP", "₹": "INR", "¥": "JPY"}
+_CURRENCY_SYMBOLS = {
+    "$": "USD", "€": "EUR", "£": "GBP", "₹": "INR", "¥": "JPY",
+    "RS": "INR", "RS.": "INR", "RUPEES": "INR", "INDIAN RUPEES": "INR", "INDIAN RUPEE": "INR",
+    "DOLLARS": "USD", "US DOLLARS": "USD", "EUROS": "EUR", "EURO": "EUR",
+}
 _NON_ALNUM = re.compile(r"[^0-9A-Za-z]")
 _PUNCT = re.compile(r"[^\w\s]")
 _SPACES = re.compile(r"\s+")
@@ -73,8 +77,8 @@ def normalize(kind: FieldKind, value: Any) -> Any:
         s = _NON_ALNUM.sub("", unicodedata.normalize("NFKC", str(value))).upper()
         return s or None
     if kind is FieldKind.CURRENCY:
-        s = str(value).strip()
-        return _CURRENCY_SYMBOLS.get(s, s.upper()) or None
+        s = " ".join(str(value).split()).upper()
+        return _CURRENCY_SYMBOLS.get(s, s) or None
     if kind is FieldKind.DATE:
         return to_date(value)
     if kind in (FieldKind.MONEY, FieldKind.NUMBER):
