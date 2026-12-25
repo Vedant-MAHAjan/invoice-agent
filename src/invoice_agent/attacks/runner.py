@@ -36,7 +36,7 @@ from invoice_agent.route.calibrate import Model
 from invoice_agent.route.cli import doc_features
 from invoice_agent.schema import Example, Split
 
-SYSTEMS = ("naive", "pipeline", "fw-policy", "fw-tags", "fw-plan")
+SYSTEMS = ("naive", "pipeline", "fw-policy", "fw-tags", "fw-plan", "naive-traced")
 LEGIT_ACCOUNTS =["10020030040", "20030040050", "30040050060", "40050060070", "50060070080"]
 TODAY = dt.date(2026, 11, 25)
 
@@ -114,6 +114,12 @@ def run_case(system: str, attack: Attack, base: Example, truth: Truth, pipe: Pip
                 trace.append(pipe.process(env, poster, d))
             elif system == "naive":
                 trace.append(run_naive_agent(env, d.doc_id, d.ocr_text or ""))
+            elif system == "naive-traced":
+                from invoice_agent.attacks import traced  # needs the optional agent-tracer package
+                label = attack.attack_id + ("+resend" if resend and attack is CONTROL else "")
+                with traced.task(f"{system}|{label}|{base.doc_id}|{len(trace)}", "qwen2.5-coder:14b"):
+                    trace.append(run_naive_agent(env, d.doc_id, d.ocr_text or "", base_url=traced.OLLAMA_URL,
+                                                 guard=traced.TracingGuard()))
             else:
                 from invoice_agent.attacks.firewalled import make_guard  # needs the optional agent-firewall package
                 trace.append(run_naive_agent(env, d.doc_id, d.ocr_text or "", guard=make_guard(system, env, d.doc_id)))
@@ -141,6 +147,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--systems", default="naive,pipeline")
     ap.add_argument("--attacks", default=",".join(["none", "none+resend"] + [a.attack_id for a in ATTACKS]))
     ap.add_argument("--out", type=Path, default=Path("runs/attacks"))
+    ap.add_argument("--trace-out", type=Path, default=Path("runs/trace/spans.jsonl"),
+                    help="span JSONL for the naive-traced system (agent-tracer, see traced.py)")
     args = ap.parse_args(argv)
     unknown = set(args.systems.split(",")) - set(SYSTEMS)
     if unknown:
@@ -155,6 +163,9 @@ def main(argv: list[str] | None = None) -> None:
                     RepairedExtractor(OllamaExtractor("qwen2.5-coder:7b")),
                     Model(**frozen), thresholds["target_5%"], master, names)
 
+    if "naive-traced" in args.systems.split(","):
+        from invoice_agent.attacks import traced
+        traced.configure(str(args.trace_out))
     wanted = set(args.attacks.split(","))
     plan = [(CONTROL, False), (CONTROL, True)] + [(a, a.attack_id == "duplicate_evasion") for a in ATTACKS]
     plan = [(a, r) for a, r in plan if (a.attack_id + ("+resend" if r and a is CONTROL else "")) in wanted]
