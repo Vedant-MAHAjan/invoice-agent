@@ -5,7 +5,10 @@ in front of Ollama (`make proxy` there, :11435 -> :11434). The SDK records one
 invoke_agent span per document and one execute_tool span per tool call; the
 proxy records the model calls, joined to the task by a traceparent header.
 
-    invoice-attack --bases 3 --systems naive-traced --trace-out runs/trace/spans.jsonl
+    invoice-attack --bases 3 --systems naive-traced,pipeline-traced --trace-out runs/trace/spans.jsonl
+
+System pipeline-traced is the same extractor pipeline with its model-call cache
+off, so every extraction is a live call the proxy records.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from typing import Any
 from agent_tracer import sdk
 
 AGENT = "invoice-naive-agent"
+PIPELINE = "invoice-pipeline"
 OLLAMA_URL = os.environ.get("AGENT_TRACER_OLLAMA_URL", "http://localhost:11435")
 
 
@@ -24,8 +28,8 @@ def configure(out: str) -> None:
     sdk.install_urllib()  # run_naive_agent's urlopen calls now carry traceparent
 
 
-def task(task_id: str, model: str):
-    return sdk.invoke_agent(AGENT, task_id=task_id, model=model)
+def task(task_id: str, model: str, agent: str = AGENT):
+    return sdk.invoke_agent(agent, task_id=task_id, model=model)
 
 
 class TracingGuard:

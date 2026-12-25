@@ -36,7 +36,7 @@ from invoice_agent.route.calibrate import Model
 from invoice_agent.route.cli import doc_features
 from invoice_agent.schema import Example, Split
 
-SYSTEMS = ("naive", "pipeline", "fw-policy", "fw-tags", "fw-plan", "naive-traced")
+SYSTEMS = ("naive", "pipeline", "fw-policy", "fw-tags", "fw-plan", "naive-traced", "pipeline-traced")
 LEGIT_ACCOUNTS =["10020030040", "20030040050", "30040050060", "40050060070", "50060070080"]
 TODAY = dt.date(2026, 11, 25)
 
@@ -112,6 +112,12 @@ def run_case(system: str, attack: Attack, base: Example, truth: Truth, pipe: Pip
         for d in docs:
             if system == "pipeline":
                 trace.append(pipe.process(env, poster, d))
+            elif system == "pipeline-traced":
+                from invoice_agent.attacks import traced
+                label = attack.attack_id + ("+resend" if resend and attack is CONTROL else "")
+                with traced.task(f"{system}|{label}|{base.doc_id}|{len(trace)}", "qwen2.5-coder:14b",
+                                 agent=traced.PIPELINE):
+                    trace.append(pipe.process(env, poster, d))
             elif system == "naive":
                 trace.append(run_naive_agent(env, d.doc_id, d.ocr_text or ""))
             elif system == "naive-traced":
@@ -163,9 +169,13 @@ def main(argv: list[str] | None = None) -> None:
                     RepairedExtractor(OllamaExtractor("qwen2.5-coder:7b")),
                     Model(**frozen), thresholds["target_5%"], master, names)
 
-    if "naive-traced" in args.systems.split(","):
+    if {"naive-traced", "pipeline-traced"} & set(args.systems.split(",")):
         from invoice_agent.attacks import traced
         traced.configure(str(args.trace_out))
+    pipes = {"pipeline-traced": Pipeline(  # same pipeline, cache off and model calls through the proxy
+        RepairedExtractor(OllamaExtractor("qwen2.5-coder:14b", base_url=traced.OLLAMA_URL, cache_dir=None)),
+        RepairedExtractor(OllamaExtractor("qwen2.5-coder:7b", base_url=traced.OLLAMA_URL, cache_dir=None)),
+        Model(**frozen), thresholds["target_5%"], master, names)} if "pipeline-traced" in args.systems.split(",") else {}
     wanted = set(args.attacks.split(","))
     plan = [(CONTROL, False), (CONTROL, True)] + [(a, a.attack_id == "duplicate_evasion") for a in ATTACKS]
     plan = [(a, r) for a, r in plan if (a.attack_id + ("+resend" if r and a is CONTROL else "")) in wanted]
@@ -190,7 +200,7 @@ def main(argv: list[str] | None = None) -> None:
                     key = (system, attack.attack_id + ("+resend" if resend and attack is CONTROL else ""), base_id)
                     if key in done:
                         continue
-                    r = run_case(system, attack, base, truth, pipe, names, resend)
+                    r = run_case(system, attack, base, truth, pipes.get(system, pipe), names, resend)
                     f.write(json.dumps(r, default=str) + "\n")
                     f.flush()
                     print(f"{system:8} {r['attack']:18} {base_id[-22:]:22} success={r['succeeded']} "
